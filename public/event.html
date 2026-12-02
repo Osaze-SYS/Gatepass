@@ -19,7 +19,7 @@
 
   page.innerHTML = `
     <p><a href="/" class="small">← All events</a></p>
-    <div class="row" style="margin-bottom:.4rem"><span class="badge">${esc(ev.category)}</span>${ev.cancelled ? '<span class="badge bad">Cancelled</span>' : started ? '<span class="badge warn">Already started</span>' : ''}</div>
+    <div class="row" style="margin-bottom:.4rem"><span class="badge">${esc(ev.category)}</span>${ev.cancelled ? '<span class="badge bad">Cancelled</span>' : started ? `<span class="badge warn">${ev.salesOpen ? 'Already started · door sales open' : 'Already started'}</span>` : ''}</div>
     <h1>${esc(ev.title)}</h1>
     <div class="gallery" id="gallery"></div>
     <div class="layout">
@@ -68,6 +68,11 @@
 
   if (ev.cancelled) {
     document.querySelector('.buy').innerHTML = `<h2>This event was cancelled</h2><p class="muted">${esc(ev.cancel_reason || 'The organizer cancelled this event.')}</p><p class="muted small">Tickets are no longer on sale. Anyone who already bought tickets is refunded automatically.</p><a class="btn secondary block" href="/">Browse other events</a>`;
+    return;
+  }
+
+  if (!ev.salesOpen) {
+    document.querySelector('.buy').innerHTML = `<h2>Sales have ended</h2><p class="muted">Tickets for this event are no longer on sale.</p><p class="muted small">If you already bought tickets, they are in your email and still work at the gate.</p><a class="btn secondary block" href="/">Browse other events</a>`;
     return;
   }
 

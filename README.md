@@ -24,6 +24,7 @@ Built as a portfolio project to show a complete, realistic system: accounts, pay
 - **Sales charts and exports:** tickets and earnings per day (last 30 days) for all events or one event, a split by ticket type, and the guest list as a CSV file for Excel.
 - **Automatic payouts:** organizers add a verified bank account; their earnings are sent automatically after the event (Paystack Transfers), with a history, retries and email notices.
 - **Password reset:** an emailed single-use link; resetting ends every login on every device.
+- **Sales close per event:** the organizer picks when tickets stop selling: when the event starts, or 1, 3, 6, 12 or 24 hours after it starts (door sales). Afterwards the event page says "Sales have ended" and the server refuses checkout and quotes.
 - **Refund policy per event:** instant refunds until a cutoff, or "No refunds, all sales are final".
 - **Accounts:** organizers confirm their email through a link (with a pop-up after sign-up), and the login page has "Remember me".
 - **Emails:** buyers get their tickets and an event link to share; organizers get an email for every sale, refund request and granted refund; buyers hear about refunds and declined requests.
@@ -42,7 +43,7 @@ npm install
 cp .env.example .env        # Windows: copy .env.example .env   then set APP_SECRET
 npm run seed                # demo organizer + 4 events with pictures
 npm start                   # http://localhost:3000
-npm test                    # 70 automated tests
+npm test                    # 77 automated tests
 ```
 
 Demo organizer: `demo@gatepass.dev` / `password123`.
@@ -108,6 +109,8 @@ Email contains the online ticket link, the QR codes, and refund notices. Names i
 **Refunds in three steps so money and tickets stay in step.** (1) Lock the order, void its tickets and mark it `refund_pending`. (2) Ask the payment provider to return the money. (3) On success mark it `refunded` and release the stock; on failure undo step 1. A crash in the middle leaves a `refund_pending` order that can simply be retried.
 
 **Refund requests.** Instant refunds stop at the organizer's cutoff. After that, and until the event starts, the buyer (who must give the email used at checkout) can send one request per order. It appears at the top of the organizer's orders list, and the organizer is emailed. Approving runs the same three-step refund as above; declining leaves the tickets valid and emails the buyer the organizer's note. Any other refund of the same order, such as the organizer refunding directly, settles the waiting request automatically.
+
+**Sales close.** Each event has `sales_close_hours` (0, 1, 3, 6, 12 or 24). Tickets can be bought until `starts_at + sales_close_hours`. The check is made inside `createOrder` and `quoteOrder`, in the same query that reads the event, using the database clock, so `/api/checkout` and `/api/quote` both answer 409 "Sales for this event have ended." for every ticket type, free ones included. New events default to 0 (sales stop when the event starts). The migration gave events that already existed 24, so they kept selling for up to 24 hours after the start, as before, and then switched the column default to 0. An edit that leaves the field out keeps the current value. An order that was reserved while sales were open can still be paid after they close, because the stock was already held. The event page (`GET /api/events/:id`) returns `salesCloseHours`, `salesClosesAt` and `salesOpen`. Closed events can still be found on the home page until 24 hours after the start; they show "Sales have ended" on their own page.
 
 **Editing and deleting events.** Editing keeps each ticket type's id, so earlier orders stay linked and keep the price they were bought at. The number of tickets cannot go below what is sold or held, and a ticket type that has orders cannot be removed. Deleting hides the event instead of erasing it, so sales and refund history stay intact; an upcoming event must be cancelled first (which refunds everyone), and a cancelled event can only be deleted once every order is refunded.
 
@@ -216,6 +219,6 @@ src/auth.js          passwords, login tokens, session versions
 src/mailer.js        all emails
 public/              pages: browse, event, ticket, organizer dashboard, scanner, email confirmation, password reset, team invitation
 seed.js, seed-images demo data
-tests/               70 automated tests
+tests/               77 automated tests
 docs/                architecture and schema diagrams (SVG)
 ```

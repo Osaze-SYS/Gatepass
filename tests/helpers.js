@@ -25,10 +25,13 @@ async function boot() {
   };
   const inDays = (d) => new Date(Date.now() + d * 864e5).toISOString();
   const register = async (email) => (await api('/api/auth/register', { name: 'Org ' + email, email, password: 'password123' })).body.token;
-  async function makeEvent(token, { capacity = 10, priceNaira = 1000, title = 'Test event', category = 'Tech', days = 10, refundsAllowed, types } = {}) {
+  // Many tests buy tickets for events that "started days ago". Unless a test asks for a specific "Sales close"
+  // setting (salesCloseHours), the event is kept on sale, so those tests are not affected by the sales-close rule.
+  async function makeEvent(token, { capacity = 10, priceNaira = 1000, title = 'Test event', category = 'Tech', days = 10, refundsAllowed, types, salesCloseHours } = {}) {
     const ticketTypes = types || [{ name: 'Regular', priceNaira, capacity }];
-    const res = await api('/api/organizer/events', { title, venue: 'Hall', category, startsAt: inDays(days), refundsAllowed, ticketTypes }, token);
+    const res = await api('/api/organizer/events', { title, venue: 'Hall', category, startsAt: inDays(days), refundsAllowed, salesCloseHours, ticketTypes }, token);
     if (res.status !== 201) throw new Error('could not create event: ' + JSON.stringify(res.body));
+    if (salesCloseHours === undefined) await db.query('UPDATE events SET sales_close_hours = 100000 WHERE id = $1', [res.body.id]);
     const ev = (await api(`/api/events/${res.body.id}`)).body;
     return { eventId: res.body.id, typeId: ev.ticketTypes[0].id, types: ev.ticketTypes };
   }

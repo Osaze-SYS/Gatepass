@@ -19,6 +19,10 @@ function httpError(status, message) {
 // ---------------------------------------------------------------------------
 const RESERVE = 'UPDATE ticket_types SET sold = sold + $1 WHERE id = $2 AND sold + $1 <= capacity RETURNING id';
 
+// Tickets stop selling at starts_at + sales_close_hours. The comparison runs inside PostgreSQL, using the database clock.
+const SALES_CLOSED_SQL = "(e.starts_at + make_interval(hours => e.sales_close_hours) <= NOW()) AS sales_closed";
+const SALES_ENDED_MESSAGE = 'Sales for this event have ended.';
+
 // Gives back stock held by unpaid orders whose reservation window has passed.
 async function expirePendingOrders() {
   await db.tx(async (q) => {
@@ -35,9 +39,10 @@ async function expirePendingOrders() {
 // Creates a pending order and holds the tickets. Throws a 409 when sold out.
 async function createOrder({ ticketTypeId, quantity, buyerName, buyerEmail, code }) {
   return db.tx(async (q) => {
-    const type = (await q('SELECT t.id, t.price_kobo, t.event_id, e.cancelled_at FROM ticket_types t JOIN events e ON e.id = t.event_id WHERE t.id = $1 AND e.deleted_at IS NULL', [ticketTypeId])).rows[0];
+    const type = (await q(`SELECT t.id, t.price_kobo, t.event_id, e.cancelled_at, ${SALES_CLOSED_SQL} FROM ticket_types t JOIN events e ON e.id = t.event_id WHERE t.id = $1 AND e.deleted_at IS NULL`, [ticketTypeId])).rows[0];
     if (!type) throw httpError(404, 'That ticket is no longer available.');
     if (type.cancelled_at) throw httpError(409, 'This event was cancelled, so tickets are no longer on sale.');
+    if (type.sales_closed) throw httpError(409, SALES_ENDED_MESSAGE);
     if (!(await q(RESERVE, [quantity, ticketTypeId])).rows.length) throw httpError(409, 'Not enough tickets left. Try a smaller quantity.');
     let unit = type.price_kobo, dc = null;
     if (code) {
@@ -79,8 +84,10 @@ async function lookupCode(q, eventId, rawCode, priceKobo) {
 
 // What an order would cost, without holding any tickets. Used to show the buyer the new total.
 async function quoteOrder({ ticketTypeId, quantity, code }) {
-  const type = (await db.query('SELECT t.id, t.price_kobo, t.event_id, e.cancelled_at FROM ticket_types t JOIN events e ON e.id = t.event_id WHERE t.id = $1 AND e.deleted_at IS NULL', [ticketTypeId])).rows[0];
+  const type = (await db.query(`SELECT t.id, t.price_kobo, t.event_id, e.cancelled_at, ${SALES_CLOSED_SQL} FROM ticket_types t JOIN events e ON e.id = t.event_id WHERE t.id = $1 AND e.deleted_at IS NULL`, [ticketTypeId])).rows[0];
   if (!type) throw httpError(404, 'That ticket is no longer available.');
+  if (type.cancelled_at) throw httpError(409, 'This event was cancelled, so tickets are no longer on sale.');
+  if (type.sales_closed) throw httpError(409, SALES_ENDED_MESSAGE);
   let unit = type.price_kobo, applied = null;
   if (code) {
     const dc = await lookupCode((text, params) => db.query(text, params), type.event_id, code, type.price_kobo);

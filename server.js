@@ -25,6 +25,8 @@ const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;
 const resetUrl = (user) => `${config.baseUrl}/reset.html?token=${encodeURIComponent(issueToken(user.id, false, 'r', 60 * 60e3, fingerprint(user.password_hash)))}`;
 const verifyUrl = (userId) => `${config.baseUrl}/verify.html?token=${encodeURIComponent(issueToken(userId, false, 'v', 2 * 864e5))}`;
 
+const SALES_CLOSE_OPTIONS = [0, 1, 3, 6, 12, 24];      // hours after the start that tickets can still be sold
+
 // Shared by "create event" and "edit event": reads and checks everything the organizer typed.
 function parseEventBody(body) {
   const title = str(body.title, 120), venue = str(body.venue, 160), description = str(body.description, 3000);
@@ -32,13 +34,16 @@ function parseEventBody(body) {
   const refundsAllowed = !(body.refundsAllowed === false || body.refundsAllowed === 'false');
   const cutoff = body.refundCutoffHours === undefined || body.refundCutoffHours === '' ? 48 : Number(body.refundCutoffHours);
   const startsAt = new Date(body.startsAt);
+  // How long tickets stay on sale after the start. Left out = null: new events use 0 (stop at the start), edits keep what the event already has.
+  const salesClose = body.salesCloseHours === undefined || body.salesCloseHours === '' || body.salesCloseHours === null ? null : Number(body.salesCloseHours);
   const types = Array.isArray(body.ticketTypes) ? body.ticketTypes : [];
   if (!title || !venue || isNaN(startsAt)) throw httpError(400, 'Enter a title, venue and a valid date and time.');
   if (!Number.isInteger(cutoff) || cutoff < 0 || cutoff > 720) throw httpError(400, 'Refund cutoff must be between 0 and 720 hours.');
+  if (salesClose !== null && !SALES_CLOSE_OPTIONS.includes(salesClose)) throw httpError(400, 'Sales close must be when the event starts, or 1, 3, 6, 12 or 24 hours after it starts.');
   if (!types.length || types.length > 8) throw httpError(400, 'Add between 1 and 8 ticket types.');
   const clean = types.map((t) => ({ id: t.id === undefined || t.id === null ? null : Number(t.id), name: str(t.name, 60), price: Math.round(Number(t.priceNaira) * 100), capacity: Number(t.capacity) }));
   if (clean.some((t) => (t.id !== null && !Number.isInteger(t.id)) || !t.name || !(t.price >= 0) || t.price > 2000000000 || !Number.isInteger(t.capacity) || t.capacity < 1 || t.capacity > 1000000)) throw httpError(400, 'Each ticket type needs a name, a price (0 or more) and a whole-number capacity.');
-  return { title, venue, description, category, refundsAllowed, cutoff, startsAt, types: clean };
+  return { title, venue, description, category, refundsAllowed, cutoff, salesClose, startsAt, types: clean };
 }
 
 // CSV cells: quotes are doubled, and a leading = + - @ is defused so spreadsheet programs never run buyer-typed text as a formula.
@@ -202,7 +207,7 @@ function createApp(opts = {}) {
   app.get('/api/events/:id', wrap(async (req, res) => {
     await expirePendingOrders();
     const id = intId(req.params.id);
-    const event = (await db.query('SELECT id, title, description, venue, category, starts_at, refund_cutoff_hours, refunds_allowed, cancelled_at, cancel_reason FROM events WHERE id = $1 AND deleted_at IS NULL', [id])).rows[0];
+    const event = (await db.query('SELECT id, title, description, venue, category, starts_at, refund_cutoff_hours, refunds_allowed, cancelled_at, cancel_reason, sales_close_hours, (starts_at + make_interval(hours => sales_close_hours)) AS sales_closes_at, (starts_at + make_interval(hours => sales_close_hours) > NOW()) AS sales_open FROM events WHERE id = $1 AND deleted_at IS NULL', [id])).rows[0];
     if (!event) throw httpError(404, 'Event not found.');
     const types = (await db.query('SELECT id, name, price_kobo, capacity - sold AS remaining FROM ticket_types WHERE event_id = $1 ORDER BY price_kobo, id', [id])).rows;
     event.ticketTypes = types.map((t) => ({ ...t, fee_kobo: buyerFeePerTicket(t.price_kobo) }));
@@ -210,6 +215,9 @@ function createApp(opts = {}) {
     event.feePayer = config.feePayer;
     const w = refundWindow(event.starts_at, event.refund_cutoff_hours);
     event.cancelled = Boolean(event.cancelled_at);
+    event.salesCloseHours = event.sales_close_hours;
+    event.salesClosesAt = event.sales_closes_at;
+    event.salesOpen = event.sales_open && !event.cancelled;
     event.refundsAllowed = event.refunds_allowed;
     event.refundPolicy = { allowed: event.refunds_allowed, cutoffHours: event.refund_cutoff_hours, closesAt: w.closesAt, open: event.refunds_allowed && w.open };
     res.json(event);
@@ -335,8 +343,8 @@ function createApp(opts = {}) {
   app.post('/api/organizer/events', requireAuth, wrap(async (req, res) => {
     const p = parseEventBody(req.body);
     const id = await db.tx(async (q) => {
-      const ev = await q('INSERT INTO events (organizer_id, title, description, venue, category, starts_at, refund_cutoff_hours, refunds_allowed) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id',
-        [req.userId, p.title, p.description, p.venue, p.category, p.startsAt, p.cutoff, p.refundsAllowed]);
+      const ev = await q('INSERT INTO events (organizer_id, title, description, venue, category, starts_at, refund_cutoff_hours, refunds_allowed, sales_close_hours) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id',
+        [req.userId, p.title, p.description, p.venue, p.category, p.startsAt, p.cutoff, p.refundsAllowed, p.salesClose ?? 0]);
       for (const t of p.types) await q('INSERT INTO ticket_types (event_id, name, price_kobo, capacity) VALUES ($1, $2, $3, $4)', [ev.rows[0].id, t.name, t.price, t.capacity]);
       return ev.rows[0].id;
     });
@@ -371,8 +379,8 @@ function createApp(opts = {}) {
         if (t.id !== null) await q('UPDATE ticket_types SET name = $2, price_kobo = $3, capacity = $4 WHERE id = $1', [t.id, t.name, t.price, t.capacity]);
         else await q('INSERT INTO ticket_types (event_id, name, price_kobo, capacity) VALUES ($1, $2, $3, $4)', [id, t.name, t.price, t.capacity]);
       }
-      await q('UPDATE events SET title = $2, venue = $3, description = $4, category = $5, starts_at = $6, refund_cutoff_hours = $7, refunds_allowed = $8 WHERE id = $1',
-        [id, p.title, p.venue, p.description, p.category, p.startsAt, p.cutoff, p.refundsAllowed]);
+      await q('UPDATE events SET title = $2, venue = $3, description = $4, category = $5, starts_at = $6, refund_cutoff_hours = $7, refunds_allowed = $8, sales_close_hours = COALESCE($9, sales_close_hours) WHERE id = $1',
+        [id, p.title, p.venue, p.description, p.category, p.startsAt, p.cutoff, p.refundsAllowed, p.salesClose]);
       return new Date(ev.starts_at).getTime() !== p.startsAt.getTime() || ev.venue !== p.venue;
     });
     const notified = changed ? await notifyBuyersOfEventChange(id) : 0;      // a new date or venue is emailed to everyone holding tickets
@@ -424,7 +432,7 @@ function createApp(opts = {}) {
 
   app.get('/api/organizer/events', requireAuth, wrap(async (req, res) => {
     await expirePendingOrders();
-    const events = (await db.query('SELECT id, title, description, venue, category, starts_at, refund_cutoff_hours, refunds_allowed, cancelled_at, cancel_reason, archived_at FROM events WHERE organizer_id = $1 AND deleted_at IS NULL ORDER BY starts_at DESC', [req.userId])).rows;
+    const events = (await db.query('SELECT id, title, description, venue, category, starts_at, refund_cutoff_hours, refunds_allowed, sales_close_hours, cancelled_at, cancel_reason, archived_at FROM events WHERE organizer_id = $1 AND deleted_at IS NULL ORDER BY starts_at DESC', [req.userId])).rows;
     await Promise.all(events.map(async (e) => {
       e.ticketTypes = (await db.query(
         `SELECT t.id, t.name, t.price_kobo, t.capacity, t.sold, (SELECT COUNT(*) FROM orders o WHERE o.ticket_type_id = t.id) AS order_count,

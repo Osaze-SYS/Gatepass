@@ -37,6 +37,7 @@ const inDays = (d) => new Date(Date.now() + d * 864e5).toISOString();
 async function makeEvent({ capacity = 10, priceNaira = 1000, title = 'Test event', category = 'Tech', days = 10, auth = token } = {}) {
   const res = await api('/api/organizer/events', { title, venue: 'Hall', category, startsAt: inDays(days), ticketTypes: [{ name: 'Regular', priceNaira, capacity }] }, auth);
   assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+  await db.query('UPDATE events SET sales_close_hours = 100000 WHERE id = $1', [res.body.id]);      // keep old events on sale: the sales-close rule has its own tests (tests/salesclose.test.js)
   const event = (await api(`/api/events/${res.body.id}`)).body;
   return { eventId: res.body.id, typeId: event.ticketTypes[0].id };
 }

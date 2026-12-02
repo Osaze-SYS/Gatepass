@@ -4,7 +4,7 @@
   <text x="640" y="28" text-anchor="middle" font-size="18" font-weight="bold" fill="#000">Database schema (PostgreSQL)</text>
   <g fill="#fff" stroke="#000" stroke-width="2">
     <rect x="30" y="60" width="200" height="195"/><rect x="30" y="290" width="200" height="170"/>
-    <rect x="290" y="60" width="230" height="262"/><rect x="610" y="60" width="300" height="150"/>
+    <rect x="290" y="60" width="230" height="270"/><rect x="610" y="60" width="300" height="150"/>
     <rect x="290" y="340" width="230" height="130"/><rect x="610" y="290" width="300" height="290"/>
     <rect x="290" y="530" width="230" height="130"/><rect x="610" y="630" width="300" height="110"/><rect x="610" y="780" width="300" height="140"/>
     <rect x="980" y="60" width="270" height="230"/><rect x="980" y="340" width="270" height="260"/><rect x="30" y="510" width="200" height="195"/><rect x="980" y="640" width="270" height="235"/>
@@ -16,7 +16,7 @@
     <text x="130" y="310" text-anchor="middle" font-weight="bold" font-size="15">payout_accounts</text>
     <text x="42" y="342">user_id (PK, FK users)</text><text x="42" y="362">bank_code, bank_name</text><text x="42" y="382">account_name</text><text x="42" y="402">account_last4 (only 4 digits)</text><text x="42" y="422">recipient_code (Paystack)</text>
     <text x="405" y="80" text-anchor="middle" font-weight="bold" font-size="15">events</text>
-    <text x="302" y="112">id (PK)</text><text x="302" y="132">organizer_id (FK users)</text><text x="302" y="152">title, description, venue</text><text x="302" y="172">category</text><text x="302" y="192">starts_at</text><text x="302" y="212">refund_cutoff_hours</text><text x="302" y="232">refunds_allowed (false = none)</text><text x="302" y="252">deleted_at (soft delete)</text><text x="302" y="272">cancelled_at, cancel_reason</text><text x="302" y="292">archived_at (tucked away)</text>
+    <text x="302" y="112">id (PK)</text><text x="302" y="132">organizer_id (FK users)</text><text x="302" y="152">title, description, venue</text><text x="302" y="172">category</text><text x="302" y="192">starts_at</text><text x="302" y="212">refund_cutoff_hours</text><text x="302" y="232">refunds_allowed (false = none)</text><text x="302" y="252">deleted_at (soft delete)</text><text x="302" y="272">cancelled_at, cancel_reason</text><text x="302" y="292">archived_at (tucked away)</text><text x="302" y="312">sales_close_hours (0 = at start)</text>
     <text x="760" y="80" text-anchor="middle" font-weight="bold" font-size="15">ticket_types</text>
     <text x="622" y="112">id (PK)</text><text x="622" y="132">event_id (FK events)</text><text x="622" y="152">name, price_kobo</text><text x="622" y="172">capacity (&gt; 0)</text><text x="622" y="192">sold  CHECK (sold &lt;= capacity)</text>
     <text x="405" y="360" text-anchor="middle" font-weight="bold" font-size="15">event_images</text>

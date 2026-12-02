@@ -223,6 +223,11 @@ async function init() {
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS payout_id INTEGER REFERENCES payouts(id);         -- set once the order's earnings are in a payout
     CREATE INDEX IF NOT EXISTS idx_orders_payout ON orders(payout_id);
     CREATE INDEX IF NOT EXISTS idx_payouts_event ON payouts(event_id);
+
+    -- How long tickets stay on sale after an event starts (0 = sales stop when it starts).
+    -- Events that already exist get 24, so nothing changes for them. Then the default for new rows becomes 0.
+    ALTER TABLE events ADD COLUMN IF NOT EXISTS sales_close_hours INTEGER NOT NULL DEFAULT 24 CHECK (sales_close_hours >= 0);
+    ALTER TABLE events ALTER COLUMN sales_close_hours SET DEFAULT 0;
   `);
   return impl;
 }
