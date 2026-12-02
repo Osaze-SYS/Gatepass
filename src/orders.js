@@ -24,7 +24,17 @@ const SALES_CLOSED_SQL = "(e.starts_at + make_interval(hours => e.sales_close_ho
 const SALES_ENDED_MESSAGE = 'Sales for this event have ended.';
 
 // Gives back stock held by unpaid orders whose reservation window has passed.
-async function expirePendingOrders() {
+// Many requests call this. While one run is in progress, everyone else waits for that same run instead of
+// starting another, and (when a gap is set, as the running server does) it is not repeated more often than that.
+let expireGapMs = 0, lastExpireAt = 0, expireRun = null;
+function setExpireGap(ms) { expireGapMs = ms; }
+function expirePendingOrders() {
+  if (expireRun) return expireRun;
+  if (expireGapMs && Date.now() - lastExpireAt < expireGapMs) return Promise.resolve();
+  expireRun = runExpiry().finally(() => { lastExpireAt = Date.now(); expireRun = null; });
+  return expireRun;
+}
+async function runExpiry() {
   await db.tx(async (q) => {
     // Flipping the status and reading the rows is one statement, so a payment that
     // lands at the same moment cannot be undone by accident.
@@ -330,4 +340,4 @@ function refundWindow(startsAt, cutoffHours) {
   return { open: Date.now() < closesAt.getTime(), closesAt };
 }
 
-module.exports = { createOrder, quoteOrder, normalizeCode, cancelEvent, refundCancelledOrders, expirePendingOrders, fulfillOrder, refundOrder, requestRefund, decideRefundRequest, notifyBuyersOfEventChange, refundWindow, httpError };
+module.exports = { setExpireGap, createOrder, quoteOrder, normalizeCode, cancelEvent, refundCancelledOrders, expirePendingOrders, fulfillOrder, refundOrder, requestRefund, decideRefundRequest, notifyBuyersOfEventChange, refundWindow, httpError };

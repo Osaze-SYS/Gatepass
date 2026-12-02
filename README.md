@@ -43,7 +43,7 @@ npm install
 cp .env.example .env        # Windows: copy .env.example .env   then set APP_SECRET
 npm run seed                # demo organizer + 4 events with pictures
 npm start                   # http://localhost:3000
-npm test                    # 77 automated tests
+npm test                    # 83 automated tests
 ```
 
 Demo organizer: `demo@gatepass.dev` / `password123`.
@@ -109,6 +109,8 @@ Email contains the online ticket link, the QR codes, and refund notices. Names i
 **Refunds in three steps so money and tickets stay in step.** (1) Lock the order, void its tickets and mark it `refund_pending`. (2) Ask the payment provider to return the money. (3) On success mark it `refunded` and release the stock; on failure undo step 1. A crash in the middle leaves a `refund_pending` order that can simply be retried.
 
 **Refund requests.** Instant refunds stop at the organizer's cutoff. After that, and until the event starts, the buyer (who must give the email used at checkout) can send one request per order. It appears at the top of the organizer's orders list, and the organizer is emailed. Approving runs the same three-step refund as above; declining leaves the tickets valid and emails the buyer the organizer's note. Any other refund of the same order, such as the organizer refunding directly, settles the waiting request automatically.
+
+**Busy sales.** Overselling is prevented by the single atomic stock update, so a rush can slow the site down but cannot sell the same ticket twice (`tests/concurrency.test.js` fires 100 buyers at the last 5 tickets, and 30 at a code with 3 uses). Speed is helped by three small things: identical simultaneous reads of an event page or the event list share one database query (`coalesce` in `src/cache.js`, nothing is kept afterwards so answers are never stale); pictures are kept in a size-capped in-memory cache (they never change once uploaded); and expired holds are released by a timer every 15 seconds plus at most once every 2 seconds on requests, with simultaneous callers sharing one run. What these cannot fix is hosting: Render's free plan has very little CPU and sleeps, so use a paid always-on instance, Neon's pooled connection string, and a higher `LIMIT_CHECKOUT` for a big sale. Test with `npm run loadtest -- http://localhost:3000 1 200 20` (see `scripts/loadtest.js`).
 
 **Sales close.** Each event has `sales_close_hours` (0, 1, 3, 6, 12 or 24). Tickets can be bought until `starts_at + sales_close_hours`. The check is made inside `createOrder` and `quoteOrder`, in the same query that reads the event, using the database clock, so `/api/checkout` and `/api/quote` both answer 409 "Sales for this event have ended." for every ticket type, free ones included. New events default to 0 (sales stop when the event starts). The migration gave events that already existed 24, so they kept selling for up to 24 hours after the start, as before, and then switched the column default to 0. An edit that leaves the field out keeps the current value. An order that was reserved while sales were open can still be paid after they close, because the stock was already held. The event page (`GET /api/events/:id`) returns `salesCloseHours`, `salesClosesAt` and `salesOpen`. Closed events can still be found on the home page until 24 hours after the start; they show "Sales have ended" on their own page.
 
@@ -206,6 +208,8 @@ Use a host that runs Node (Render, Railway, Fly.io). Set `APP_SECRET`, `BASE_URL
 ```
 server.js            API routes
 src/db.js            PostgreSQL layer (pg or PGlite) and schema
+src/cache.js         Shared reads (coalesce) and the in-memory picture cache
+scripts/loadtest.js  Load test: many people at once, no extra packages
 src/orders.js        reservation, expiry, fulfilment, refunds, discount codes, cancellation
 src/payouts.js       bank accounts, payout claiming, sending and tracking
 src/team.js          team member invitations and removal
@@ -219,6 +223,6 @@ src/auth.js          passwords, login tokens, session versions
 src/mailer.js        all emails
 public/              pages: browse, event, ticket, organizer dashboard, scanner, email confirmation, password reset, team invitation
 seed.js, seed-images demo data
-tests/               77 automated tests
+tests/               83 automated tests
 docs/                architecture and schema diagrams (SVG)
 ```

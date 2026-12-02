@@ -10,9 +10,10 @@ const payouts = require('./src/payouts');
 const team = require('./src/team');
 const broadcast = require('./src/broadcast');
 const { signCode, parseCode, qrDataUrl } = require('./src/tickets');
-const { createOrder, quoteOrder, normalizeCode, cancelEvent, expirePendingOrders, fulfillOrder, refundOrder, requestRefund, decideRefundRequest, notifyBuyersOfEventChange, refundWindow, httpError } = require('./src/orders');
+const { setExpireGap, createOrder, quoteOrder, normalizeCode, cancelEvent, expirePendingOrders, fulfillOrder, refundOrder, requestRefund, decideRefundRequest, notifyBuyersOfEventChange, refundWindow, httpError } = require('./src/orders');
 const { buyerFeePerTicket } = require('./src/fees');
 const { parseImage } = require('./src/images');
+const { coalesce, PictureCache } = require('./src/cache');
 const { makeLimiters } = require('./src/ratelimit');
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -25,6 +26,7 @@ const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;
 const resetUrl = (user) => `${config.baseUrl}/reset.html?token=${encodeURIComponent(issueToken(user.id, false, 'r', 60 * 60e3, fingerprint(user.password_hash)))}`;
 const verifyUrl = (userId) => `${config.baseUrl}/verify.html?token=${encodeURIComponent(issueToken(userId, false, 'v', 2 * 864e5))}`;
 
+const pictures = new PictureCache();        // shared by every request in this server process
 const SALES_CLOSE_OPTIONS = [0, 1, 3, 6, 12, 24];      // hours after the start that tickets can still be sold
 
 // Shared by "create event" and "edit event": reads and checks everything the organizer typed.
@@ -181,6 +183,8 @@ function createApp(opts = {}) {
   // ---------------- Browse and search ----------------
   // Filters: q (text), category, when (week|month), price (free|paid), sort (date|price|newest)
   app.get('/api/events', wrap(async (req, res) => {
+    // When many people load the same list at the same moment, the database is asked once and everyone gets that answer.
+    res.json(await coalesce('events:' + req.originalUrl, async () => {
     const where = ["e.starts_at >= NOW() - INTERVAL '1 day'", 'e.deleted_at IS NULL', 'e.cancelled_at IS NULL', 'e.archived_at IS NULL'], having = [], params = [];
     const add = (v) => { params.push(v); return '$' + params.length; };
     const q = str(req.query.q, 80);
@@ -201,12 +205,15 @@ function createApp(opts = {}) {
        WHERE ${where.join(' AND ')} GROUP BY e.id
        ${having.length ? 'HAVING ' + having.join(' AND ') : ''}
        ORDER BY ${order}, e.id LIMIT 60`, params);
-    res.json(rows);
+    return rows;
+    }));
   }));
 
   app.get('/api/events/:id', wrap(async (req, res) => {
-    await expirePendingOrders();
     const id = intId(req.params.id);
+    // During a rush, the same event page is asked for by hundreds of people at once: the work is done once and shared.
+    res.json(await coalesce('event:' + id, async () => {
+    await expirePendingOrders();
     const event = (await db.query('SELECT id, title, description, venue, category, starts_at, refund_cutoff_hours, refunds_allowed, cancelled_at, cancel_reason, sales_close_hours, (starts_at + make_interval(hours => sales_close_hours)) AS sales_closes_at, (starts_at + make_interval(hours => sales_close_hours) > NOW()) AS sales_open FROM events WHERE id = $1 AND deleted_at IS NULL', [id])).rows[0];
     if (!event) throw httpError(404, 'Event not found.');
     const types = (await db.query('SELECT id, name, price_kobo, capacity - sold AS remaining FROM ticket_types WHERE event_id = $1 ORDER BY price_kobo, id', [id])).rows;
@@ -220,14 +227,21 @@ function createApp(opts = {}) {
     event.salesOpen = event.sales_open && !event.cancelled;
     event.refundsAllowed = event.refunds_allowed;
     event.refundPolicy = { allowed: event.refunds_allowed, cutoffHours: event.refund_cutoff_hours, closesAt: w.closesAt, open: event.refunds_allowed && w.open };
-    res.json(event);
+    return event;
+    }));
   }));
 
   app.get('/api/images/:id', wrap(async (req, res) => {
-    const img = (await db.query('SELECT mime, data FROM event_images WHERE id = $1', [intId(req.params.id)])).rows[0];
-    if (!img) throw httpError(404, 'Picture not found.');
+    const id = intId(req.params.id);
+    let img = pictures.get(id);                       // recent pictures are kept in memory
+    if (!img) {
+      const row = (await coalesce('image:' + id, async () => (await db.query('SELECT mime, data FROM event_images WHERE id = $1', [id])).rows[0])) || null;
+      if (!row) throw httpError(404, 'Picture not found.');
+      img = { mime: row.mime, data: Buffer.from(row.data) };
+      pictures.set(id, img.mime, img.data);
+    }
     res.set({ 'Content-Type': img.mime, 'Cache-Control': 'public, max-age=31536000, immutable' });
-    res.send(Buffer.from(img.data));
+    res.send(img.data);
   }));
 
   // ---------------- Checkout ----------------
@@ -417,7 +431,9 @@ function createApp(opts = {}) {
 
   app.delete('/api/organizer/events/:id/images/:imageId', requireAuth, wrap(async (req, res) => {
     const eventId = await ownEvent(req.params.id, req.userId);
-    await db.query('DELETE FROM event_images WHERE id = $1 AND event_id = $2', [intId(req.params.imageId), eventId]);
+    const imageId = intId(req.params.imageId);
+    await db.query('DELETE FROM event_images WHERE id = $1 AND event_id = $2', [imageId, eventId]);
+    pictures.delete(imageId);
     res.json({ ok: true });
   }));
 
@@ -652,8 +668,9 @@ function createApp(opts = {}) {
 
 if (require.main === module) {
   db.init().then(() => {
+    setExpireGap(2000);        // under load, release expired holds at most every 2 seconds instead of on every request
+    setInterval(() => expirePendingOrders().catch((e) => console.error(e)), 15 * 1000).unref();
     setInterval(() => {
-      expirePendingOrders().catch((e) => console.error(e));
       broadcast.interruptStale().catch((e) => console.error(e));
       if (config.payoutsEnabled) payouts.runPayouts().catch((e) => console.error('[payout]', e.message));
     }, 60 * 1000).unref();

@@ -7,7 +7,8 @@
     "start": "node server.js",
     "seed": "node seed.js",
     "test": "node --test",
-    "test-email": "node scripts/send-test-email.js"
+    "test-email": "node scripts/send-test-email.js",
+    "loadtest": "node scripts/loadtest.js"
   },
   "engines": {
     "node": ">=20"
